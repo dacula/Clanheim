@@ -1,8 +1,8 @@
 # Clanheim — Design-Spezifikation
 
-- **Status:** Entwurf, wartet auf Review durch David und Mitgründer
-- **Datum:** 2026-11-16
-- **Arbeitsname:** Clanheim (Domain und Repo noch nicht angelegt)
+- **Status:** Entwurf, wartet auf Freigabe durch David und Mitgründer
+- **Datum:** 2026-11-16, aktualisiert 2026-11-27
+- **Name:** Clanheim (Repo `dacula/Clanheim`; Domain noch nicht gekauft)
 
 ## 1. Ziel
 
@@ -56,9 +56,10 @@ Der Stack folgt Codingheim und Wildmut.
 | App | Next.js 16 (App Router), React 19, TypeScript strict |
 | Styling | Tailwind 4 mit Design-Tokens |
 | Datenbank | PostgreSQL 16+, Drizzle ORM, Migrationen nur über `drizzle-kit` |
-| Login | Better Auth, Steam als einziger Anmeldeweg |
+| Login | Better Auth mit Plugin `better-auth-steam`, Steam als einziger Anmeldeweg |
 | Validierung | Zod an allen Grenzen |
-| Medien | S3-kompatibler Speicher, Bildverarbeitung mit `sharp` |
+| Medien | Hetzner Object Storage (S3), lokal Garage; Bildverarbeitung mit `sharp` |
+| Sprachen | Deutsch und Englisch (siehe 4.3) |
 | Tests | Vitest (Unit), Playwright mit axe (E2E, a11y als Gate) |
 | Betrieb | Docker (`node:22-alpine`, standalone), K3s auf Hetzner |
 
@@ -79,9 +80,24 @@ Steam nutzt OpenID 2.0, nicht OAuth. Der Ablauf:
 3. Die App liest die SteamID64 und lädt Name und Avatar über die Steam Web API.
 4. Die App legt den Nutzer an oder aktualisiert ihn und erzeugt eine Sitzung.
 
-**Offen (Spike S1):** Ob Better Auth OpenID 2.0 direkt unterstützt, ist nicht
-geprüft. Rückfallweg: eigener Endpunkt für Schritt 1 bis 3, der die Sitzung
-über Better Auth erzeugt.
+**Ergebnis Spike S1 (2026-11-27): machbar, mit Plugin.**
+
+- Better Auth unterstützt Steam nicht direkt. Das Community-Plugin
+  `better-auth-steam` schließt die Lücke: Version 0.3.0, MIT-Lizenz,
+  Peer-Dependency `better-auth >=1.7.7 <2`, letzte Veröffentlichung
+  2026-11-21. Aktuell ist `better-auth` 1.7.28; Codingheim nutzt `^1.7.2`.
+- Der Code des Plugins wurde gelesen. Es prüft die Steam-Antwort
+  serverseitig mit `check_authentication`, kontrolliert `op_endpoint`,
+  `return_to`, `claimed_id` und `identity`, verwirft alte Nonces und
+  erkennt wiederholte Nonces. Weiterleitungen gehen nur an die eigene
+  Origin. Name und Avatar lädt es über `GetPlayerSummaries`.
+- Es legt `steamId` am Nutzer an. Steam liefert keine E-Mail; das Plugin
+  erzeugt eine synthetische Adresse (`syntheticEmailDomain`).
+- **Nicht geprüft:** ein echter Lauf gegen Steam. Das geschieht als
+  erster Schritt von Phase 1, mit einem Steam-Web-API-Key.
+- **Risiko:** kleines Projekt mit einem Maintainer. Version fest pinnen
+  und bei jedem Update den Diff lesen. Rückfallweg bleibt ein eigener
+  Endpunkt mit derselben Prüflogik (rund 300 Zeilen).
 
 ### 4.2 Medien
 
@@ -91,8 +107,30 @@ geprüft. Rückfallweg: eigener Endpunkt für Schritt 1 bis 3, der die Sitzung
 - Phase 3: Clips bis 20 Sekunden und 50 MB. Ein Hintergrund-Job wandelt
   sie mit FFmpeg in H.264/MP4 um.
 - Die App spricht nur die S3-Schnittstelle an. Der Speicher dahinter ist
-  austauschbar. **Offen (Spike S2):** Wahl des Speichers (MinIO-Lizenzlage
-  prüfen, Alternativen Garage oder Hetzner Object Storage).
+  austauschbar.
+
+**Entscheidung S2 (2026-11-27): Hetzner Object Storage.**
+
+- Gründe: läuft beim selben Anbieter wie die Server, kein eigener Betrieb,
+  Grundpreis 6,49 € pro Monat inklusive 1 TB Speicher und 1 TB Traffic
+  (Stand laut Hetzner-Seite, vor Kauf prüfen).
+- MinIO scheidet aus: Die Community-Edition ist seit Februar 2026
+  archiviert und bekommt keine Sicherheitsupdates mehr.
+- Lokale Entwicklung und Tests: Garage als Container (S3-kompatibel,
+  Open Source).
+- Medien gehen nicht durch die App an den Browser. Die App erzeugt
+  signierte URLs mit kurzer Laufzeit; private Team-Medien sind nie
+  öffentlich lesbar.
+
+### 4.3 Sprachen
+
+- Oberfläche auf Deutsch und Englisch. Die Sprache steckt im Pfad
+  (`/de/…`, `/en/…`). Erster Besuch: Auswahl nach `Accept-Language`,
+  danach gemerkt.
+- Alle Texte liegen in Übersetzungsdateien; im Code stehen keine festen
+  Texte. Ein Test schlägt fehl, wenn ein Schlüssel in einer Sprache fehlt.
+- Nutzerinhalte (Titel, Beschreibungen) werden nicht übersetzt.
+- Rechtstexte in beiden Sprachen; die deutsche Fassung ist maßgeblich.
 
 ## 5. Datenmodell
 
@@ -114,6 +152,12 @@ haben zusätzlich `removedAt` und `removedReason`.
 - **map:** `key` (z. B. `de_mirage`), `name`, `radarImage`, `posX`, `posY`,
   `scale`, `active`. Die drei Zahlen stammen aus den Overview-Dateien des
   Spiels und rechnen Spielkoordinaten in Bildpunkte um.
+
+  **Start-Pool (Active Duty, Stand 2026-11-27):** `de_ancient`,
+  `de_anubis`, `de_cache`, `de_dust2`, `de_inferno`, `de_mirage`,
+  `de_nuke`. `de_overpass` und `de_train` werden als inaktiv angelegt,
+  damit Lineups erhalten bleiben, wenn Valve den Pool ändert. Ein
+  Admin schaltet Maps ohne Deployment um.
 - **lineup:**
   - `mapId`, `side` (`t`, `ct`, `both`)
   - `grenade` (`smoke`, `flash`, `molotov`, `he`, `decoy`)
@@ -278,13 +322,14 @@ Valves Regeln für Community-Server, Zahlungsanbieter und Abo-Recht.
 
 ## 13. Offene Punkte
 
-| Nr. | Frage | Blockiert |
+| Nr. | Frage | Stand |
 |---|---|---|
-| S1 | Steam OpenID 2.0 mit Better Auth | Phase 1 |
-| S2 | Wahl des S3-Speichers | Phase 1 |
-| S3 | Ein-Klick-Start mit Koordinaten | nichts (optional) |
-| S4 | Zuschauer-Ablauf im aktuellen CS2 | Phase 4 |
-| S5 | Startzeit der Gameserver-Pods | Phase 4 |
-| O1 | Endgültiger Name und Domain | Repo, Deployment |
-| O2 | Sprache der Oberfläche (Deutsch, Englisch oder beides) | Phase 1 |
-| O3 | Start-Auswahl der Maps (Vorschlag: aktueller Wettkampf-Pool) | Phase 1 |
+| S1 | Steam OpenID 2.0 mit Better Auth | gelöst: Plugin `better-auth-steam`, Live-Test in Phase 1 |
+| S2 | Wahl des S3-Speichers | entschieden: Hetzner Object Storage, lokal Garage |
+| S3 | Ein-Klick-Start mit Koordinaten | offen, optional |
+| S4 | Zuschauer-Ablauf im aktuellen CS2 | offen, blockiert Phase 4 |
+| S5 | Startzeit der Gameserver-Pods | offen, blockiert Phase 4 |
+| O1 | Domain | Name steht; Domain kauft David (blockiert Produktion, nicht Stage) |
+| O2 | Sprache der Oberfläche | entschieden: Deutsch und Englisch |
+| O3 | Start-Auswahl der Maps | entschieden: Active-Duty-Pool |
+| O4 | Steam-Web-API-Key | David legt ihn an (steamcommunity.com/dev/apikey), Ablage in 1Password |
